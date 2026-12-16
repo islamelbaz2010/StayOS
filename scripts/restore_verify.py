@@ -53,7 +53,7 @@ def restore_and_verify(backup_file: str) -> int:
         check_sql = """
         SELECT schemaname, tablename
         FROM pg_tables
-        WHERE schemaname IN ('auth', 'pms', 'reservation', 'finance', 'notify', 'outbox', 'security')
+        WHERE schemaname IN ('analytics', 'auth', 'booking', 'cms', 'discovery', 'finance', 'marketing', 'messaging', 'notify', 'operations', 'outbox', 'payment', 'pms', 'reservation', 'security', 'support')
         ORDER BY schemaname, tablename;
         """
         result = subprocess.run(

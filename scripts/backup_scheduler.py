@@ -68,10 +68,12 @@ def main() -> int:
         flush=True,
     )
     while True:
-        run_backup()
+        ok = run_backup()
         prune()
         if RUN_ONCE:
-            return 0
+            # Propagate subprocess failure so smoke tests / orchestrators
+            # can detect a failed backup instead of seeing a false success.
+            return 0 if ok else 1
         time.sleep(INTERVAL)
 
 

@@ -155,14 +155,16 @@ describe("Host availability page", () => {
 
   it("submits canonical uppercase rule payload", async () => {
     renderPage();
+    const dateFrom = iso(10);
+    const dateTo = iso(14);
     fireEvent.click(
       screen.getByText(enMessages.hostListings.blockDates),
     );
     fireEvent.change(screen.getByLabelText(enMessages.hostListings.dateFrom), {
-      target: { value: "2026-11-01" },
+      target: { value: dateFrom },
     });
     fireEvent.change(screen.getByLabelText(enMessages.hostListings.dateTo), {
-      target: { value: "2026-11-05" },
+      target: { value: dateTo },
     });
     fireEvent.click(screen.getByText(enMessages.hostListings.addRule));
 
@@ -170,8 +172,8 @@ describe("Host availability page", () => {
     expect(mutateAsync).toHaveBeenCalledWith({
       unitId: "unit-1",
       payload: {
-        date_from: "2026-11-01",
-        date_to: "2026-11-05",
+        date_from: dateFrom,
+        date_to: dateTo,
         status: "BLOCKED",
         block_type: "MANUAL",
         price_override: null,

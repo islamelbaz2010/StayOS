@@ -7,7 +7,7 @@ Date: 2026-12-17 (updated same-day after PR #47 CI/CodeQL review closure) · Bra
 ## B. Source of truth
 
 - **Branch:** `recovery/makazoh-unified-integration`
-- **Code-frozen HEAD:** `2b070d0eaf3d1258da758ba1752c2b28f63474a7` (this report's own commit sits on top; branch tip = latest commit)
+- **Final HEAD:** `716132ab5f3b3c6d5d0a4b74547a383e412e2a52` (docs reconciliation commit on top of code-frozen `2b070d0`)
 - **Composition:**
   - `origin/main` @ `57f6da0` → `redesign/web-a2z` @ `50a4b17` (all 38 PR #46 commits)
   - `a1fc25d` — complete `apps/mobile` tree from `redesign/airbnb-design-language` @ `c91b623` (= PR #44's 2 commits `e2ecc69`,`98b5e8d` + mobile half of `c91b623`)
@@ -17,9 +17,11 @@ Date: 2026-12-17 (updated same-day after PR #47 CI/CodeQL review closure) · Bra
   - `f5bf611` — `platformdirs>=4.14.0` dev pin (safety advisories)
   - `b1e3f58` + `822bcdc` — setuptools pin attempted then reverted (breaks safety 2.3.5 via pkg_resources removal)
   - `2b070d0` — `SFTY-20261023-07051` accepted-with-justification in ci.yml ignore list
-- **Reconciled counts (VERIFIED via `git rev-list`/`git diff`):** 48 commits ahead of main · **185 files changed, +9244/−1626** vs. main.
-- **PR #47 CI: ALL CHECKS GREEN** on `2b070d0` (Backend lint/mypy/bandit/safety/alembic/pytest, Frontend lint/type/build, build-docs, CodeQL, Dependency Review, Secrets scan, Python security, Vercel preview) — VERIFIED via `gh pr checks`.
-- Discrepancy resolved: earlier "41 commits/181 files" predated the phase-9 docs commit; GitHub's "42/182" predated the review-closure commits. All numbers recomputed from the live branch.
+  - `716132a` — final doc reconciliation (counts/HEAD/thread status only; no code change)
+- **Final counts (VERIFIED via `git rev-list`/`git diff` on live branch):** 49 commits ahead · 0 behind · **185 files changed, +9248/−1626** vs. main.
+- **PR #47 CI: ALL CHECKS GREEN** on final HEAD `716132a` (Backend lint/mypy/bandit/safety/alembic/pytest, Frontend lint/type/build, build-docs, CodeQL, Dependency Review, Secrets scan, Python security, Vercel preview) — VERIFIED via `gh pr checks`.
+- **Review threads:** all 4 unresolved CodeQL threads on `alembic/versions/054_marketing_leads.py` (`revision`, `down_revision`, `branch_labels`, `depends_on`) replied to with technical justification and **resolved as FALSE POSITIVE — required Alembic migration metadata** (discovered dynamically by Alembic's ScriptDirectory; identical convention in all 54 revisions). CodeQL analyzer still reports the pattern — this is a justified thread resolution, not an analyzer fix. Zero unresolved review threads remain.
+- Discrepancy resolved: earlier "41 commits/181 files" predated the phase-9 docs commit; GitHub's "42/182" predated the review-closure commits; an intermediate "48/+9244" predated the final docs commit. All numbers recomputed from the live branch.
 
 ## C. Preserved work — VERIFIED
 
@@ -56,7 +58,7 @@ Date: 2026-12-17 (updated same-day after PR #47 CI/CodeQL review closure) · Bra
 - Web: `tsc` clean; vitest **250/250 full suite** (27 files); `next build` all routes OK; ESLint warnings only (pre-existing).
 - Mobile: `tsc` clean; jest **15/15** (unchanged since verified — no mobile files touched in closure).
 - Infra: compose reviewed; CI `infra-qa` green on base; GHCR image publishing gap flagged.
-- PR #47 CI on `2b070d0`: **all checks pass** — the two initial failures (backend mypy/sentry-sdk 3.x, build-docs markdown-lint) plus the cascading `safety check` dependency findings (platformdirs pinned; setuptools advisory accepted-with-justification) are all resolved. CodeQL unused-var PR comments addressed; Alembic metadata findings are false positives.
+- PR #47 CI on `716132a`: **all checks pass** — the two initial failures (backend mypy/sentry-sdk 3.x, build-docs markdown-lint) plus the cascading `safety check` dependency findings (platformdirs pinned; setuptools advisory accepted-with-justification) are all resolved. CodeQL unused-var PR comments addressed; the four Alembic metadata review threads were replied to and resolved as justified false positives (analyzer pattern unchanged).
 - Not done: live browser/device E2E (no running env exercised).
 
 ## H. Remaining blockers (genuine only)

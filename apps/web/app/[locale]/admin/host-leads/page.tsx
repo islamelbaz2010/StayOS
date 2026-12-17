@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
@@ -273,7 +272,6 @@ function LeadDrawer({
 
 export default function AdminHostLeadsPage() {
   const t = useTranslations("adminHostLeads");
-  const { locale = "ar" } = useParams<{ locale: string }>();
   const [filters, setFilters] = useState<LeadFilters>({});
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);

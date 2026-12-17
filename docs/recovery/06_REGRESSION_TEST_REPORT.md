@@ -6,10 +6,11 @@ Date: 2026-12-17 · Branch: `recovery/makazoh-unified-integration`
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend tests | `.venv/bin/python -m pytest tests -x -q` | **1705 passed**, 0 failed, ~203s; coverage **80.45%** (gate: 80%) |
-| Backend lint/type/security | covered by CI on base heads; backend code unchanged by integration except `scripts/` + docs | see note |
+| Backend tests | `.venv/bin/python -m pytest tests -x -q` | **1705 passed**, 0 failed; coverage **80.45%** (gate: 80%) — rerun after review-closure fixes |
+| Backend typecheck | `.venv/bin/python -m mypy src/` | **clean — 195 files, 0 errors**; also verified clean against sentry-sdk **3.1.0** (the version CI resolves via unpinned `>=1.39.0`) |
+| Backend lint | `ruff check` on changed files | clean |
 | Web typecheck | `cd apps/web && npx tsc --noEmit` | **clean** (exit 0) |
-| Web unit tests | `cd apps/web && npm test` (vitest run) | **250 tests**: initial run 249 pass / 1 fail → root cause fixed → failing file re-run **5/5 pass** |
+| Web unit tests | `cd apps/web && npm test` (vitest run) | **27 files / 250 tests — ALL PASS** (full suite rerun after date-bomb fix; earlier 249+1fail → fix → full rerun green) |
 | Web build | `cd apps/web && npm run build` (next build) | **success** — all ~68 `[locale]` routes compiled; ESLint warnings only (pre-existing `<img>` usage, fonts, one exhaustive-deps) |
 | Mobile typecheck | `cd apps/mobile && npx tsc --noEmit` | **clean** (exit 0) |
 | Mobile unit tests | `cd apps/mobile && npm test` (jest) | **15/15 pass**, 5 suites (~62s) |
@@ -35,4 +36,12 @@ Fix: test now derives dates via the existing `iso(offset)` helper (`iso(10)`/`is
 - No browser/device E2E against a live API (would need running backend + DB).
 - No physical-device mobile QA — jest/tsc only.
 - `infra-qa` workflow not re-run locally (requires Docker/Linux); it passed on the base head `50a4b17` and the integration adds no infra-file changes beyond `scripts/` + tests.
-- Full web vitest suite was not re-run end-to-end after the date fix; the previously failing file passes in isolation and no other file was touched.
+- ~~Full web vitest suite was not re-run~~ — **CLOSED**: full suite rerun post-fix, 250/250 (see table).
+
+## Review-closure addendum (2026-12-17, second pass)
+
+CI on the first RC push exposed two failures, both fixed on this branch:
+
+1. **`build-docs` (markdown-lint MD034):** bare URL in `docs/recovery/00_PROJECT_STATE_SNAPSHOT.md` → wrapped in `<>`.
+2. **Backend mypy:** `src/app/security/sentry.py` used `profiles_sample_rate`, removed in sentry-sdk 3.x (CI resolves `sentry-sdk>=1.39.0` → 3.1.0). Replaced with `profile_lifecycle="trace"` + `profile_session_sample_rate=0.2` — valid options in both sentry-sdk 2.x and 3.x; mypy verified clean under **both** 2.66.1 and 3.1.0.
+3. **CodeQL PR comments:** unused `locale` (host-leads page) and unused `waitFor` import (DestinationSuggestions test) — both removed. Alembic `revision`/`down_revision`/`branch_labels`/`depends_on` "unused global variable" findings are **FALSE POSITIVES** — required Alembic module metadata, identical pattern in all 54 migrations (~300 pre-existing open alerts of the same rule repo-wide); migration metadata left untouched per Alembic's dynamic discovery.

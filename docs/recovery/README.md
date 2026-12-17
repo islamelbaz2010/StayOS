@@ -6,7 +6,8 @@
 - Base: `redesign/web-a2z` @ `50a4b17` (PR #46 — newest work, 2026-11-05)
 - Plus: complete `apps/mobile` delta from `redesign/airbnb-design-language` @ `c91b623` (contains all of PR #44 + PR #45's mobile work)
 - Result: **every commit of PRs #44, #45, #46 is preserved**; PR #45's web files intentionally superseded by PR #46's spec-measured redesign.
-- Test state: backend 1705/1705 · web vitest 250/250 (after date-bomb fix) · web build clean · mobile tsc clean + jest 15/15.
+- Test state (re-verified after founder-review closure): backend **1705/1705** pytest + mypy clean (195 files, verified under sentry-sdk 2.66.1 **and** 3.1.0) · web vitest **250/250 full suite** + `tsc` clean + `next build` all routes · mobile tsc clean + jest **15/15** (unchanged since verified).
+- CI review-closure fixes: sentry-sdk 3.x mypy break, markdown-lint bare URL, 2 CodeQL unused-var findings — all resolved; Alembic "unused global" findings confirmed false positives (required migration metadata).
 - Production: **untouched** — no deploys, no DB writes, no DNS/Railway/Vercel changes.
 
 ## Reports

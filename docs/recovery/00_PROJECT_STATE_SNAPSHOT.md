@@ -1,7 +1,7 @@
 # 00 — Project State Snapshot (Phase 0)
 
 Date of inspection: 2026-12-17
-Repository: https://github.com/islamelbaz2010/StayOS (local: `/Users/ahmed/Documents/Projects/StayOS`)
+Repository: <https://github.com/islamelbaz2010/StayOS> (local: `/Users/ahmed/Documents/Projects/StayOS`)
 Inspector: Devin (recovery agent)
 
 ---

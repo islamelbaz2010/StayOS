@@ -20,7 +20,8 @@ def init_sentry() -> None:
             dsn=dsn,
             environment=settings.ENVIRONMENT,
             traces_sample_rate=1.0 if settings.ENVIRONMENT == "production" else 0.1,
-            profiles_sample_rate=0.2,
+            profile_lifecycle="trace",
+            profile_session_sample_rate=0.2,
             integrations=[
                 StarletteIntegration(),
                 FastApiIntegration(),

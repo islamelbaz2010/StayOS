@@ -771,12 +771,32 @@ def test_dev_token_acceptance_guest_is_guest_role(
 # ---------------------------------------------------------------------------
 
 
-def test_dev_token_works_in_staging(auth_client: TestClient, monkeypatch) -> None:
-    """Dev-token must be available in staging environment (used by Vercel
-    Preview which talks to the Railway staging backend)."""
+def test_dev_token_rejected_in_staging(auth_client: TestClient, monkeypatch) -> None:
+    """Dev-token in staging requires the TEMPORARY allowlist — with an
+    empty allowlist every user ID is rejected."""
     monkeypatch.setattr(auth_services.settings, "ENVIRONMENT", "staging")
     monkeypatch.setattr(auth_services.settings, "DEV_TOKEN_ENABLED", True)
-    user = _make_user(user_id="seed-accept-gues-0000-000000000001", role=UserRole.GUEST)
+    monkeypatch.setattr(auth_services.settings, "DEV_TOKEN_ALLOWED_USER_IDS", "")
+
+    response = auth_client.post(
+        "/api/v1/auth/dev-token",
+        json={"user_id": "seed-accept-gues-0000-000000000001"},
+    )
+    assert response.status_code == 404
+
+
+def test_dev_token_staging_allowlisted_user_succeeds(
+    auth_client: TestClient, monkeypatch
+) -> None:
+    """TEMPORARY: staging dev-token works for allowlisted demo IDs only."""
+    monkeypatch.setattr(auth_services.settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(auth_services.settings, "DEV_TOKEN_ENABLED", True)
+    monkeypatch.setattr(
+        auth_services.settings,
+        "DEV_TOKEN_ALLOWED_USER_IDS",
+        "seed-accept-gues-0000-000000000001, qa-host-0000-0000-0000000000002",
+    )
+    user = _make_user(user_id="seed-accept-gues-0000-000000000001")
     token_pair = TokenPair(access_token="access", refresh_token="refresh", expires_in=900)
     monkeypatch.setattr(
         auth_repository, "get_user_by_id", AsyncMock(return_value=user)
@@ -791,6 +811,45 @@ def test_dev_token_works_in_staging(auth_client: TestClient, monkeypatch) -> Non
     )
     assert response.status_code == 200
     assert response.json()["access_token"] == "access"
+
+
+def test_dev_token_staging_rejects_non_allowlisted_user(
+    auth_client: TestClient, monkeypatch
+) -> None:
+    """TEMPORARY: staging dev-token rejects arbitrary/real user IDs even
+    when the allowlist is configured."""
+    monkeypatch.setattr(auth_services.settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(auth_services.settings, "DEV_TOKEN_ENABLED", True)
+    monkeypatch.setattr(
+        auth_services.settings,
+        "DEV_TOKEN_ALLOWED_USER_IDS",
+        "seed-accept-gues-0000-000000000001",
+    )
+
+    response = auth_client.post(
+        "/api/v1/auth/dev-token",
+        json={"user_id": "bfb21a4a-0f25-4136-bfaa-29ec77e0706c"},
+    )
+    assert response.status_code == 404
+
+
+def test_dev_token_production_rejects_allowlisted_user(
+    auth_client: TestClient, monkeypatch
+) -> None:
+    """ENVIRONMENT=production dominates the allowlist: even a listed demo
+    ID gets 404 in production."""
+    monkeypatch.setattr(auth_services.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(auth_services.settings, "DEV_TOKEN_ENABLED", True)
+    monkeypatch.setattr(
+        auth_services.settings,
+        "DEV_TOKEN_ALLOWED_USER_IDS",
+        "seed-accept-gues-0000-000000000001",
+    )
+    response = auth_client.post(
+        "/api/v1/auth/dev-token",
+        json={"user_id": "seed-accept-gues-0000-000000000001"},
+    )
+    assert response.status_code == 404
 
 
 def test_dev_token_rejected_in_production_env(auth_client: TestClient, monkeypatch) -> None:

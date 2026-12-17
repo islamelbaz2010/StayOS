@@ -69,6 +69,7 @@ def mock_redis_client(monkeypatch) -> AsyncMock:
     client.incr = AsyncMock(return_value=1)
     client.expire = AsyncMock(return_value=True)
     client.delete = AsyncMock()
+    client.eval = AsyncMock(return_value=0)
     monkeypatch.setattr("app.main.aioredis.from_url", AsyncMock(return_value=client))
     return client
 

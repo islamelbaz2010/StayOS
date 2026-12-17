@@ -65,8 +65,12 @@ jobs:
         run: bandit -r src/ -ll
 
       - name: Dependency vulnerability scan
+        # SFTY-20261023-07051 (setuptools<84.1.0): dev/CI-only transitive dep —
+        # setuptools is not in requirements.txt and is absent from runtime
+        # images; upgrading to >=84.1.0 removes pkg_resources and breaks
+        # safety 2.3.5 itself, so the finding is accepted for CI only.
         run: |
-          safety check --ignore 64396 --ignore 64459 --ignore SFTY-20260122-20373 --ignore SFTY-20260721-58460 --ignore 84961
+          safety check --ignore 64396 --ignore 64459 --ignore SFTY-20260122-20373 --ignore SFTY-20260721-58460 --ignore 84961 --ignore SFTY-20261023-07051
 
       - name: Run Alembic migrations
         env:

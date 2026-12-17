@@ -10,4 +10,7 @@ safety==2.3.5
 # `safety check` in CI; pulled transitively (pip/dparse), pinned here so the
 # dev/CI environment resolves a fixed version.
 platformdirs>=4.14.0
+# setuptools <84.1.0 flagged by SFTY-20261023-07051; transitive (build tooling),
+# pinned so the CI env resolves a fixed version.
+setuptools>=84.1.0
 types-redis==4.6.0.11

@@ -6,4 +6,8 @@ ruff==0.16.1
 mypy==2.3.0
 bandit==1.7.7
 safety==2.3.5
+# platformdirs <4.14.0 has published advisories (SFTY-20261028-*) flagged by
+# `safety check` in CI; pulled transitively (pip/dparse), pinned here so the
+# dev/CI environment resolves a fixed version.
+platformdirs>=4.14.0
 types-redis==4.6.0.11

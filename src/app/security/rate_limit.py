@@ -77,3 +77,7 @@ async def otp_verify_rate_limit(request: Request) -> None:
 
 async def refresh_rate_limit(request: Request) -> None:
     await rate_limit(request, key_prefix="refresh", limit=30, window_seconds=300)
+
+
+async def dev_token_rate_limit(request: Request) -> None:
+    await rate_limit(request, key_prefix="dev_token", limit=30, window_seconds=300)

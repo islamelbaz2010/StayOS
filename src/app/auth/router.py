@@ -8,6 +8,7 @@ from app.auth import services as auth_services
 from app.auth.models import User
 from app.database import get_session
 from app.security.rate_limit import (
+    dev_token_rate_limit,
     login_rate_limit,
     otp_challenge_rate_limit,
     otp_send_rate_limit,
@@ -464,26 +465,44 @@ async def public_key() -> dict[str, str]:
     return {"public_key": auth_dependencies.get_public_key()}
 
 
-@router.post("/dev-token", response_model=auth_schemas.TokenPair)
+@router.post(
+    "/dev-token",
+    response_model=auth_schemas.TokenPair,
+    dependencies=[Depends(dev_token_rate_limit)],
+)
 async def dev_token(
     request: auth_schemas.DevTokenRequest,
     session: AsyncSession = Depends(get_session),
 ) -> auth_schemas.TokenPair:
-    """Issue a JWT token pair for a given user ID — development only.
+    """Issue a JWT token pair for an approved demo user ID — temporary.
 
-    This endpoint bypasses Firebase/Twilio so the founder can validate UI
-    and user journeys locally without external credentials. It requires
-    ENVIRONMENT=development AND the explicit DEV_TOKEN_ENABLED opt-in —
-    staging and public QA do not qualify, and it 404s anywhere else
-    regardless of configuration.
+    This endpoint bypasses Firebase/Twilio so the founder and employees can
+    run demos and acceptance tests without external credentials. It is a
+    TEMPORARY staging-only mechanism and must be removed before commercial
+    launch (see docs/reports backup/demo readiness report, removal plan).
+
+    Rules:
+    - ENVIRONMENT=development: any active user (local development).
+    - ENVIRONMENT=staging: only user IDs listed in
+      DEV_TOKEN_ALLOWED_USER_IDS (the seed-*/qa-* demo accounts).
+    - Anything else (production/test): always 404.
+    - Requires the explicit DEV_TOKEN_ENABLED opt-in.
     """
     from app.config import settings
     from app.shared.exceptions import AuthenticationError, NotFoundError
 
-    if (
-        settings.ENVIRONMENT != "development"
-        or not settings.DEV_TOKEN_ENABLED
-    ):
+    if not settings.DEV_TOKEN_ENABLED:
+        raise NotFoundError("Not available in this environment")
+
+    if settings.ENVIRONMENT == "staging":
+        allowed = {
+            uid.strip()
+            for uid in settings.DEV_TOKEN_ALLOWED_USER_IDS.split(",")
+            if uid.strip()
+        }
+        if request.user_id not in allowed:
+            raise NotFoundError("Not available in this environment")
+    elif settings.ENVIRONMENT != "development":
         raise NotFoundError("Not available in this environment")
 
     user = await auth_repository.get_user_by_id(session, request.user_id)

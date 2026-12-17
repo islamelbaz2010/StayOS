@@ -16,6 +16,24 @@ class Settings(BaseSettings):
         "when ENVIRONMENT is development or staging; the endpoint is always "
         "404 in production regardless of this flag.",
     )
+    DEV_TOKEN_ALLOWED_USER_IDS: str = Field(
+        default=(
+            "seed-admin-0000-0000-000000000001,"
+            "seed-staff-0000-0000-000000000001,"
+            "seed-host-0000-0000-000000000002,"
+            "seed-accept-gues-0000-000000000001,"
+            "seed-guest-000-0000-000000000003,"
+            "qa-guest-0000-0000-000000000001,"
+            "qa-host-0000-0000-0000000000002,"
+            "qa-admin-0000-0000-000000000003,"
+            "qa-staff-0000-0000-000000000004,"
+            "qa-field-0000-0000-000000000005"
+        ),
+        description="TEMPORARY demo-only allowlist for POST /auth/dev-token in "
+        "staging. Comma-separated exact user IDs from scripts/seed_*.py. "
+        "Development ignores this list; production always 404s. Remove the "
+        "endpoint and this setting before commercial launch.",
+    )
 
     CORS_ORIGINS: str = Field(default="http://localhost:3000", description="Comma-separated CORS origins")
     CORS_ORIGIN_REGEX: str = Field(default="", description="Regex pattern for allowed CORS origins (e.g. Vercel preview URLs)")

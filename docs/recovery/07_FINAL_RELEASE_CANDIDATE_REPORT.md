@@ -1,18 +1,21 @@
-# 07 — Final Release Candidate Report (Phase 9)
+# 07 — Final Release Candidate Report (Phase 9 + founder-review closure)
 
-Date: 2026-12-17 · Branch: `recovery/makazoh-unified-integration`
+Date: 2026-12-17 (updated same-day after PR #47 CI/CodeQL review closure) · Branch: `recovery/makazoh-unified-integration`
 
 ## A. Recovery status: **COMPLETE** (all phases executed; external-verification items explicitly marked BLOCKED rather than fabricated)
 
 ## B. Source of truth
 
 - **Branch:** `recovery/makazoh-unified-integration`
-- **Head commit:** `22aefa2` (+ docs commit for this file)
+- **Code-frozen HEAD:** `bc9bdfa25a861833ea9d8ee38e45e18a6362aabf` (this report's own commit sits on top; branch tip = latest commit)
 - **Composition:**
   - `origin/main` @ `57f6da0` → `redesign/web-a2z` @ `50a4b17` (all 38 PR #46 commits)
   - `a1fc25d` — complete `apps/mobile` tree from `redesign/airbnb-design-language` @ `c91b623` (= PR #44's 2 commits `e2ecc69`,`98b5e8d` + mobile half of `c91b623`)
   - `6488072`, `22aefa2` — recovery docs + verified fixes
-- 41 commits ahead of main; 181 files changed vs. main (+9147/−1624).
+  - `12652d7` — phase-9 report
+  - `bc9bdfa` — review closure: sentry-sdk 3.x mypy fix, 2 CodeQL unused-var fixes, markdown-lint fix, doc reconciliation
+- **Reconciled counts (VERIFIED via `git rev-list`/`git diff`):** 43 commits ahead of main · **183 files changed, +9231/−1625** vs. main.
+- Discrepancy resolved: earlier "41 commits/181 files" predated the phase-9 docs commit; GitHub's "42/182" predated the review-closure commit. All numbers now recomputed from the live branch.
 
 ## C. Preserved work — VERIFIED
 
@@ -43,12 +46,13 @@ Date: 2026-12-17 · Branch: `recovery/makazoh-unified-integration`
 - Restore-verify schema list updated to all 16 schemas.
 - Gaps documented: no object-storage backup, no offsite copy, no live restore drill.
 
-## G. QA results
+## G. QA results (re-verified after closure)
 
-- Backend: **1705/1705 pytest**, coverage 80.45%.
-- Web: `tsc` clean; vitest **250/250** (after fixing pre-existing date-bomb test); `next build` all routes OK.
-- Mobile: `tsc` clean; jest **15/15**.
+- Backend: **1705/1705 pytest**, coverage 80.45%; `mypy src/` clean (195 files) under sentry-sdk 2.66.1 **and** 3.1.0.
+- Web: `tsc` clean; vitest **250/250 full suite** (27 files); `next build` all routes OK; ESLint warnings only (pre-existing).
+- Mobile: `tsc` clean; jest **15/15** (unchanged since verified — no mobile files touched in closure).
 - Infra: compose reviewed; CI `infra-qa` green on base; GHCR image publishing gap flagged.
+- PR #47 CI after closure push: pending re-run — prior run's 2 failures (backend mypy, build-docs) root-caused and fixed; CodeQL unused-var comments addressed.
 - Not done: live browser/device E2E (no running env exercised).
 
 ## H. Remaining blockers (genuine only)

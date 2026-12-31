@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.schemas import Money
 
@@ -93,6 +93,43 @@ class BookingQuote(BaseModel):
     nights: int
     # Final all-inclusive guest price — identical to total_egp.
     accommodation_egp: Money
+    total_egp: Money
+
+
+class BindableQuoteCreate(BaseModel):
+    """Authenticated request for a server-authoritative bindable quote."""
+
+    unit_id: str
+    check_in: date
+    check_out: date
+    adults: int = Field(default=1, ge=1)
+    children: int = Field(default=0, ge=0)
+    infants: int = Field(default=0, ge=0)
+    currency: str = Field(default="EGP", min_length=3, max_length=3)
+
+
+class BindableQuoteResponse(BaseModel):
+    """Guest-facing bindable quote. Pricing/terms fingerprints are opaque
+    integrity values; the guest never sees internal economics."""
+
+    id: str
+    unit_id: str
+    check_in: str
+    check_out: str
+    adults: int
+    children: int
+    infants: int
+    currency: str
+    status: str
+    issued_at: datetime
+    expires_at: datetime
+    consumed_at: datetime | None = None
+    consumed_by_booking_id: str | None = None
+    pricing_fingerprint: str
+    terms_fingerprint: str
+    accommodation_egp: Money
+    cleaning_fee_egp: Money
+    vat_egp: Money
     total_egp: Money
 
 

@@ -13,6 +13,14 @@ class MetricsCollector:
         self.request_durations: dict[str, float] = {}
         self.status_counts: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
+        self.quote_events: Counter[str] = Counter()
+        self.booking_submissions: Counter[str] = Counter()
+
+    def record_quote_event(self, event: str) -> None:
+        self.quote_events[event] += 1
+
+    def record_booking_submission(self, path: str) -> None:
+        self.booking_submissions[path] += 1
 
     def record_request(self, method: str, path: str, status_code: int, duration: float) -> None:
         label = f'{method.upper()} {path}'
@@ -43,6 +51,16 @@ class MetricsCollector:
         lines.append("# TYPE stayos_http_errors_total counter")
         for label, count in self.errors.items():
             lines.append(f'stayos_http_errors_total{{route="{label}"}} {count}')
+
+        lines.append("# HELP stayos_quote_events_total Bindable quote lifecycle events")
+        lines.append("# TYPE stayos_quote_events_total counter")
+        for event, count in self.quote_events.items():
+            lines.append(f'stayos_quote_events_total{{event="{event}"}} {count}')
+
+        lines.append("# HELP stayos_booking_submissions_total Booking submission paths")
+        lines.append("# TYPE stayos_booking_submissions_total counter")
+        for path, count in self.booking_submissions.items():
+            lines.append(f'stayos_booking_submissions_total{{path="{path}"}} {count}')
 
         return "\n".join(lines) + "\n"
 

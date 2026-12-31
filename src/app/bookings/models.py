@@ -14,12 +14,15 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .constants import BookingStatus
@@ -40,6 +43,11 @@ class Booking(UUIDMixin, TimestampMixin, Base):
         Index("idx_bookings_status", "status"),
         Index("idx_bookings_check_in", "check_in"),
         Index("idx_bookings_check_out", "check_out"),
+        UniqueConstraint(
+            "guest_id",
+            "client_request_id",
+            name="uq_bookings_guest_client_request",
+        ),
         {"schema": "booking"},
     )
 
@@ -86,6 +94,12 @@ class Booking(UUIDMixin, TimestampMixin, Base):
         Numeric(12, 2), nullable=True
     )
     offer_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # Bindable quote / idempotency / terms-snapshot linkage (Phase 3).
+    quote_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    client_request_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    current_terms_snapshot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    terms_source: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     unit: Mapped["Unit"] = relationship("Unit")
     guest: Mapped["User"] = relationship(
@@ -137,4 +151,133 @@ class BookingOffer(UUIDMixin, TimestampMixin, Base):
     booking_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    # Party terms proposed with the offer. Nullable for pre-Phase-3 rows;
+    # acceptance preserves non-null values instead of hardcoding defaults.
+    adults: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    children: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    infants: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+
+
+class BookingQuote(UUIDMixin, TimestampMixin, Base):
+    """Server-issued, guest-owned bindable quote.
+
+    A quote is a pricing/terms authorization artifact, not an inventory
+    hold. Consumption happens atomically with booking submission.
+    """
+
+    __tablename__ = "booking_quotes"
+    __table_args__ = (
+        CheckConstraint("check_out > check_in", name="chk_quote_date_range"),
+        Index("idx_booking_quotes_guest", "guest_id"),
+        Index("idx_booking_quotes_unit_dates", "unit_id", "check_in", "check_out"),
+        Index("idx_booking_quotes_status_expires", "status", "expires_at"),
+        {"schema": "booking"},
+    )
+
+    guest_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("auth.users.id"), nullable=False
+    )
+    unit_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("pms.units.id"), nullable=False
+    )
+    check_in: Mapped[date] = mapped_column(Date, nullable=False)
+    check_out: Mapped[date] = mapped_column(Date, nullable=False)
+    adults: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    children: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    infants: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EGP")
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="ISSUED"
+    )  # ISSUED | CONSUMED | EXPIRED | INVALIDATED | SUPERSEDED | VOIDED
+    issued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    consumed_by_booking_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("booking.bookings.id"), nullable=True
+    )
+    pricing_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    terms_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    pricing_payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    terms_payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    invalidation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class BookingTermsSnapshot(UUIDMixin, Base):
+    """Append-only technical snapshot of terms applicable to a booking."""
+
+    __tablename__ = "booking_terms_snapshots"
+    __table_args__ = (
+        Index("idx_booking_terms_snapshots_booking", "booking_id"),
+        Index("idx_booking_terms_snapshots_quote", "quote_id"),
+        {"schema": "booking"},
+    )
+
+    booking_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("booking.bookings.id"), nullable=False
+    )
+    quote_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("booking.booking_quotes.id"), nullable=True
+    )
+    offer_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    capture_event: Mapped[str] = mapped_column(String(50), nullable=False)
+    captured_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("auth.users.id"), nullable=True
+    )
+    captured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    terms_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonicalization_version: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="terms-v1"
+    )
+    terms_payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    financial_inputs: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    financial_outputs: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    acceptance_evidence: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    parent_snapshot_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("booking.booking_terms_snapshots.id"), nullable=True
+    )
+    commercial_model_version: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="model-b-v1"
+    )
+
+
+class BookingTermsAmendment(UUIDMixin, Base):
+    """Append-only record linking immutable terms snapshots."""
+
+    __tablename__ = "booking_terms_amendments"
+    __table_args__ = (
+        Index("idx_booking_terms_amendments_booking", "booking_id"),
+        {"schema": "booking"},
+    )
+
+    booking_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("booking.bookings.id"), nullable=False
+    )
+    prior_snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("booking.booking_terms_snapshots.id"), nullable=False
+    )
+    new_snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("booking.booking_terms_snapshots.id"), nullable=False
+    )
+    changed_fields: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    actor_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("auth.users.id"), nullable=True
+    )
+    actor_role: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    effective_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    acceptance_evidence: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )

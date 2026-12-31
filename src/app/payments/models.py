@@ -119,6 +119,11 @@ class Payment(UUIDMixin, TimestampMixin, Base):
         String(255), nullable=True
     )
     checkout_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Phase 3: the immutable booking-terms snapshot this payment was priced
+    # from. Nullable for rows created before snapshot enforcement.
+    terms_snapshot_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("booking.booking_terms_snapshots.id"), nullable=True
+    )
     provider_metadata: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True
     )

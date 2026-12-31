@@ -141,17 +141,19 @@ async def _seed(session: AsyncSession) -> None:
 
 
 async def _cleanup_prior_runs(session: AsyncSession) -> None:
-    """Remove leftover E2E bookings (and dependents) so re-runs never
-    collide on the availability conflict check. Scoped to our fixture
-    unit only — finance rows from the first successful run are fine to
-    leave since assertions filter by reservation id."""
-    from app.bookings.models import Booking
+    """Remove leftover pre-Phase-3 E2E bookings so old fixtures do not
+    collide. Snapshot-backed bookings are append-only evidence and are
+    intentionally left in place; the test picks a non-overlapping window."""
+    from app.bookings.models import Booking, BookingTermsSnapshot
 
     rows = (
         await session.execute(
             select(Booking.id).where(
                 Booking.unit_id == UNIT_ID,
                 Booking.check_in >= date.today(),
+                ~select(BookingTermsSnapshot.id)
+                .where(BookingTermsSnapshot.booking_id == Booking.id)
+                .exists(),
             )
         )
     ).scalars().all()
@@ -187,12 +189,25 @@ async def test_full_booking_lifecycle_12pct_economics(monkeypatch) -> None:
         "app.finance.services.celery_app.send_task", lambda *a, **k: None
     )
 
-    check_in = date.today() + timedelta(days=30)
-    check_out = check_in + timedelta(days=NIGHTS)
-
     async with factory() as session:
         await _seed(session)
         await _cleanup_prior_runs(session)
+
+        from app.bookings.models import Booking
+
+        latest_check_out = (
+            await session.execute(
+                select(Booking.check_out)
+                .where(
+                    Booking.unit_id == UNIT_ID,
+                    Booking.status.notin_(["cancelled", "rejected"]),
+                )
+                .order_by(Booking.check_out.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        check_in = max(date.today() + timedelta(days=30), latest_check_out or date.min)
+        check_out = check_in + timedelta(days=NIGHTS)
         await session.commit()
 
     # ---- 1. Guest books the Instant Book listing -------------------------

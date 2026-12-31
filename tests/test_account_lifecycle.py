@@ -60,9 +60,18 @@ def _make_listing(unit_id: str = "unit-1") -> UnitListing:
         house_rules=None,
         check_in_instructions=None,
         base_price_egp=1000,
+        cleaning_fee_egp=0,
+        weekend_mult=1.0,
+        peak_mult=1.0,
+        listing_discount_pct=0,
+        weekly_discount_pct=0,
+        monthly_discount_pct=0,
         cancellation_policy="FLEXIBLE",
         min_nights=1,
         max_nights=30,
+        check_in_time="15:00",
+        check_out_time="11:00",
+        instant_book=False,
     )
 
 

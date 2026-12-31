@@ -249,6 +249,37 @@ class Settings(BaseSettings):
     HOST_SIDE_SHARE_PCT: float = Field(default=0.06, ge=0.0, le=1.0)
     GUEST_SIDE_SHARE_PCT: float = Field(default=0.06, ge=0.0, le=1.0)
 
+    # Phase 3 server-authoritative booking quotes. Bindable quotes are the
+    # target contract; legacy unbound submissions remain accepted only while
+    # the measured adoption cutoff has not been activated.
+    BINDABLE_QUOTES_ENABLED: bool = Field(
+        default=True,
+        description="Expose and consume authenticated bindable booking quotes",
+    )
+    REQUIRE_BINDABLE_QUOTE: bool = Field(
+        default=False,
+        description="Reject unbound booking submissions with QUOTE_REQUIRED once activated",
+    )
+    LEGACY_BOOKING_COMPAT_ENABLED: bool = Field(
+        default=True,
+        description="Temporary compatibility path for clients that do not send quote_id",
+    )
+    QUOTE_ADOPTION_CUTOFF_ENABLED: bool = Field(
+        default=False,
+        description="Enable the measurable quote-adoption cutoff check for legacy submissions",
+    )
+    QUOTE_ADOPTION_WINDOW_DAYS: int = Field(
+        default=7,
+        ge=1,
+        description="Rolling window used to measure quote-bound booking adoption",
+    )
+    QUOTE_REQUIRED_MIN_ADOPTION_PCT: float = Field(
+        default=95.0,
+        ge=0.0,
+        le=100.0,
+        description="Minimum quote-bound submission share required before QUOTE_REQUIRED activates",
+    )
+
     # Manual payment collection destination (V1 Payment Policy Model A: guest pays
     # a real StayOS-controlled account). Defaults below match the values previously
     # hardcoded in app/payments/services.py verbatim (no behavior change) — they are

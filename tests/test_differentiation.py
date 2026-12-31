@@ -33,6 +33,13 @@ def _listing(**kw):
     listing.min_nights = kw.pop("min_nights", 1)
     listing.monthly_discount_pct = kw.pop("monthly_discount_pct", 0)
     listing.category = kw.pop("category", "ENTIRE_PLACE")
+    listing.cancellation_policy = kw.pop("cancellation_policy", "FLEXIBLE")
+    listing.check_in_time = kw.pop("check_in_time", "15:00")
+    listing.check_out_time = kw.pop("check_out_time", "11:00")
+    listing.house_rules = kw.pop("house_rules", "")
+    listing.policies = kw.pop("policies", "")
+    listing.check_in_instructions = kw.pop("check_in_instructions", "")
+    listing.instant_book = kw.pop("instant_book", False)
     for k, v in kw.items():
         setattr(listing, k, v)
     return listing

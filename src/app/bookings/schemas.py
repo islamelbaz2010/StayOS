@@ -18,6 +18,12 @@ class BookingCreate(BaseModel):
     # Airbnb: guest can write a message to the host when requesting to book.
     # Sent as the first message in the reservation conversation.
     message: str | None = Field(default=None, max_length=4000)
+    # Phase 3 bindable-quote contract. quote_id binds the submission to a
+    # server-issued price/terms artifact; client_request_id makes the
+    # submission idempotent per guest.
+    quote_id: str | None = Field(default=None, max_length=36)
+    client_request_id: str | None = Field(default=None, max_length=80)
+    client_contract: str | None = Field(default=None, max_length=40)
 
     @field_validator("check_out")
     @classmethod
@@ -36,6 +42,11 @@ class BookingOfferCreate(BaseModel):
     # All-inclusive guest total for the whole stay — the host quotes ONE
     # number; economics are derived server-side by the canonical engine.
     total_price_egp: Money = Field(..., gt=0)
+    # Party terms the offer applies to. Nullable for pre-Phase-3 clients;
+    # acceptance preserves non-null values instead of hardcoding adults=1.
+    adults: int | None = Field(default=None, ge=1)
+    children: int | None = Field(default=None, ge=0)
+    infants: int | None = Field(default=None, ge=0)
     message: str | None = Field(default=None, max_length=1000)
 
     @field_validator("check_out")
@@ -62,6 +73,9 @@ class BookingOfferResponse(BaseModel):
     booking_id: str | None = None
     expires_at: datetime
     created_at: datetime
+    adults: int | None = None
+    children: int | None = None
+    infants: int | None = None
 
 
 class BookingUpdate(BaseModel):
@@ -94,6 +108,11 @@ class BookingCancellationPreview(BaseModel):
     # cancellation (V1 policy §3). Always 0 for host/admin cancellations.
     service_fee_retained_egp: Money = 0
     refund_policy_applied: str
+    # Phase 3 terms-snapshot provenance. Legacy bookings without reliable
+    # historical evidence are flagged for manual review instead of silently
+    # treating current listing terms as historical truth.
+    terms_source: str | None = None
+    manual_review_required: bool = False
 
 
 class BookingResponse(BaseModel):
@@ -143,6 +162,10 @@ class BookingResponse(BaseModel):
     # to hosts as a guest trust signal). None when the guest has no
     # host-written reviews or the viewer is not an authorized host.
     guest_average_rating: float | None = None
+    # Phase 3 provenance — populated for new bookings; null for legacy rows.
+    quote_id: str | None = None
+    client_request_id: str | None = None
+    terms_source: str | None = None
 
 
 class StayHostInfo(BaseModel):

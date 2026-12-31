@@ -14,6 +14,7 @@ from app.auth.constants import UserRole
 from app.auth.models import User
 from app.auth.staff import has_permission
 from app.bookings import repository as bookings_repository
+from app.bookings import terms as booking_terms
 from app.bookings.constants import BookingStatus
 from app.bookings.models import Booking
 from app.config import settings
@@ -367,31 +368,58 @@ async def create_payment_for_booking(
     unit, listing = await _fetch_unit_and_listing(session, booking.unit_id)
 
     nights = (booking.check_out - booking.check_in).days
-    quote = await compute_booking_quote(
-        session,
-        booking.unit_id,
-        booking.check_in.isoformat(),
-        booking.check_out.isoformat(),
-        listing,
-        nights,
-    )
-    # A host custom offer (FD-07) overrides the listing-priced quote: the
-    # offered total IS the final all-inclusive guest price — VAT is the
-    # tax component inside it and the host gross is its 1/1.06 share.
-    # ``accommodation_amount_egp`` stores the host gross (accommodation
-    # + cleaning): the guest-side 6% was charged on top inside the
-    # taxable amount and the host-side 6% commission is deducted from
-    # the gross at settlement (Model B).
-    if booking.custom_total_egp is not None:
-        amount = commercial.money(booking.custom_total_egp)
-        _, vat_egp, host_payable = commercial.decompose_all_in_total(amount)
-        subtotal = host_payable
-        cleaning_fee = Decimal("0")
+    # Phase 3: when the booking carries an immutable terms snapshot, the
+    # payment MUST be priced from that snapshot's financial outputs — never
+    # recomputed from live listing/calendar state at host-acceptance time.
+    snapshot_amounts = None
+    snapshot_id = getattr(booking, "current_terms_snapshot_id", None)
+    if isinstance(snapshot_id, str) and snapshot_id:
+        snapshot = await booking_terms.get_current_snapshot(session, snapshot_id)
+        outputs = getattr(snapshot, "financial_outputs", None) if snapshot else None
+        if not isinstance(outputs, dict) or outputs.get("amount_egp") is None:
+            raise ServiceUnavailableError(
+                "Booking terms snapshot is unavailable for payment pricing"
+            )
+        snapshot_amounts = {
+            "amount": commercial.money(outputs["amount_egp"]),
+            "subtotal": commercial.money(outputs.get("accommodation_amount_egp") or 0),
+            "cleaning": commercial.money(outputs.get("cleaning_fee_egp") or 0),
+            "vat": commercial.money(outputs.get("vat_egp") or 0),
+            "nights": int(outputs.get("nights") or nights),
+        }
+
+    if snapshot_amounts is not None:
+        amount = snapshot_amounts["amount"]
+        subtotal = snapshot_amounts["subtotal"]
+        cleaning_fee = snapshot_amounts["cleaning"]
+        vat_egp = snapshot_amounts["vat"]
+        nights = snapshot_amounts["nights"]
     else:
-        subtotal = quote.accommodation_egp + quote.cleaning_fee_egp
-        cleaning_fee = quote.cleaning_fee_egp
-        vat_egp = quote.vat_egp
-        amount = quote.total_egp
+        quote = await compute_booking_quote(
+            session,
+            booking.unit_id,
+            booking.check_in.isoformat(),
+            booking.check_out.isoformat(),
+            listing,
+            nights,
+        )
+        # A host custom offer (FD-07) overrides the listing-priced quote: the
+        # offered total IS the final all-inclusive guest price — VAT is the
+        # tax component inside it and the host gross is its 1/1.06 share.
+        # ``accommodation_amount_egp`` stores the host gross (accommodation
+        # + cleaning): the guest-side 6% was charged on top inside the
+        # taxable amount and the host-side 6% commission is deducted from
+        # the gross at settlement (Model B).
+        if booking.custom_total_egp is not None:
+            amount = commercial.money(booking.custom_total_egp)
+            _, vat_egp, host_payable = commercial.decompose_all_in_total(amount)
+            subtotal = host_payable
+            cleaning_fee = Decimal("0")
+        else:
+            subtotal = quote.accommodation_egp + quote.cleaning_fee_egp
+            cleaning_fee = quote.cleaning_fee_egp
+            vat_egp = quote.vat_egp
+            amount = quote.total_egp
 
     # VAT is a separate tax on the taxable amount (accommodation +
     # cleaning + guest-side 6%) — computed by the canonical engine and
@@ -421,6 +449,7 @@ async def create_payment_for_booking(
         reference_number=reference,
         instructions=instructions,
         payment_deadline_at=deadline,
+        terms_snapshot_id=snapshot_id if snapshot_amounts is not None else None,
     )
 
     await _emit_outbox_event(

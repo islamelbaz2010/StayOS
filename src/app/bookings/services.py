@@ -19,22 +19,28 @@ from app.listings import repository as listings_repository
 from app.listings.constants import CalendarStatus, CancellationPolicy, UnitStatus
 from app.listings.models import Unit, UnitListing
 from app.messages import services as messages_services
+from app.operations.metrics import collector
 from app.payments import repository as payments_repository
 from app.payments.constants import PaymentStatus
 from app.payments.models import Payment
 from app.shared.exceptions import (
     AuthorizationError,
     ConflictError,
+    IdempotencyConflictError,
     NotFoundError,
+    QuoteRequiredError,
     ValidationError,
 )
 from app.shared.outbox import write_event
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import repository as bookings_repository
 from .constants import BookingStatus
 from .models import Booking
+from . import quotes as booking_quotes
+from . import terms as booking_terms
 from .schemas import (
     BookingCancellationPreview,
     BookingCreate,
@@ -171,6 +177,9 @@ def _to_response(
         guest_member_since=guest_member_since,
         guest_reviews_count=guest_reviews_count,
         guest_average_rating=guest_average_rating,
+        quote_id=booking.quote_id,
+        client_request_id=booking.client_request_id,
+        terms_source=booking.terms_source,
     )
 
 
@@ -205,6 +214,41 @@ def _assert_guest_capacity(unit: Unit, request: BookingCreate) -> None:
         raise ValidationError(
             f"This unit accommodates a maximum of {unit.max_guests} guests"
         )
+
+
+def _booking_request_fingerprint(request: BookingCreate) -> str:
+    """Canonical fingerprint of the booking payload for idempotency checks."""
+    return booking_terms.fingerprint_payload(
+        {
+            "unit_id": request.unit_id,
+            "check_in": request.check_in.isoformat(),
+            "check_out": request.check_out.isoformat(),
+            "adults": request.adults,
+            "children": request.children,
+            "infants": request.infants,
+            "message": request.message,
+            "quote_id": request.quote_id,
+            "client_contract": request.client_contract,
+        }
+    )
+
+
+async def _existing_idempotent_booking(
+    session: AsyncSession, user: User, request: BookingCreate
+) -> Booking | None:
+    if not request.client_request_id:
+        return None
+    existing = await bookings_repository.get_booking_by_client_request_id(
+        session, user.id, request.client_request_id
+    )
+    if existing is None:
+        return None
+    expected = _booking_request_fingerprint(request)
+    if existing.request_fingerprint != expected:
+        raise IdempotencyConflictError(
+            "client_request_id was already used with a different booking payload"
+        )
+    return existing
 
 
 async def _assert_no_conflicts(
@@ -355,11 +399,11 @@ async def _stay_actor(
     raise AuthorizationError("Not authorized to update this booking's stay")
 
 
-def _check_in_datetime(booking: Booking, listing: Any | None) -> datetime:
+def _check_in_datetime(booking: Booking, check_in_time: str | None = None) -> datetime:
     """The moment the tier windows are measured against: check-in day at the
-    listing's check-in time (fallback to the global display default)."""
-    time_str = getattr(listing, "check_in_time", None)
-    if not isinstance(time_str, str) or not time_str:
+    supplied check-in time (snapshot terms) or the global display default."""
+    time_str = check_in_time if isinstance(check_in_time, str) and check_in_time else None
+    if not time_str:
         time_str = settings.DEFAULT_CHECK_IN_TIME
     try:
         hour, minute = (int(part) for part in time_str.split(":", 1))
@@ -370,10 +414,58 @@ def _check_in_datetime(booking: Booking, listing: Any | None) -> datetime:
     ).replace(hour=hour, minute=minute)
 
 
+async def _cancellation_terms(
+    session: AsyncSession, booking: Booking, listing: Any | None
+) -> dict[str, Any]:
+    """Resolve cancellation terms from the immutable snapshot when present.
+
+    Snapshot-backed bookings use the terms captured at booking creation —
+    never the listing's current policy. Legacy bookings without reliable
+    historical evidence fall back to current listing terms only as a
+    labelled transition path and are flagged for manual review.
+    """
+    snapshot_id = getattr(booking, "current_terms_snapshot_id", None)
+    if isinstance(snapshot_id, str) and snapshot_id:
+        snapshot = await booking_terms.get_current_snapshot(session, snapshot_id)
+        payload = getattr(snapshot, "terms_payload", None) if snapshot else None
+        if isinstance(payload, dict):
+            policy = payload.get("cancellation_policy")
+            if isinstance(policy, str) and policy:
+                return {
+                    "cancellation_policy": policy,
+                    "check_in_time": payload.get("check_in_time"),
+                    "terms_source": getattr(booking, "terms_source", None) or "terms_snapshot",
+                    "manual_review_required": False,
+                    "policy_name": policy,
+                }
+            return {
+                "cancellation_policy": None,
+                "check_in_time": None,
+                "terms_source": "terms_snapshot_incomplete",
+                "manual_review_required": True,
+                "policy_name": None,
+            }
+        return {
+            "cancellation_policy": None,
+            "check_in_time": None,
+            "terms_source": "terms_snapshot_missing",
+            "manual_review_required": True,
+            "policy_name": None,
+        }
+    return {
+        "cancellation_policy": getattr(listing, "cancellation_policy", None),
+        "check_in_time": getattr(listing, "check_in_time", None),
+        "terms_source": "legacy_current_listing",
+        "manual_review_required": True,
+        "policy_name": _policy_name(listing),
+    }
+
+
 def _compute_guest_accommodation_refund(
     *,
     booking: Booking,
-    listing: Any | None,
+    cancellation_policy: str | None,
+    check_in_time: str | None,
     accommodation_amount_egp,
 ) -> Decimal:
     """Accommodation refund owed when the GUEST cancels, per the decided V1
@@ -396,10 +488,8 @@ def _compute_guest_accommodation_refund(
     if booking_age_hours <= 24:
         return accommodation_amount_egp
 
-    policy = getattr(listing, "cancellation_policy", None)
-    if not isinstance(policy, str) or not policy:
-        policy = CancellationPolicy.FLEXIBLE
-    hours_before_checkin = (_check_in_datetime(booking, listing) - now).total_seconds() / 3600
+    policy = cancellation_policy if isinstance(cancellation_policy, str) and cancellation_policy else CancellationPolicy.FLEXIBLE
+    hours_before_checkin = (_check_in_datetime(booking, check_in_time) - now).total_seconds() / 3600
 
     if policy == CancellationPolicy.FLEXIBLE:
         return accommodation_amount_egp if hours_before_checkin >= 24 else 0
@@ -429,7 +519,7 @@ def _evaluate_cancellation_refund(
     cancelled_by: str,
     payment: Payment | None,
     booking: Booking,
-    listing: Any | None,
+    terms: dict[str, Any],
 ) -> tuple:
     """Returns (refund_amount_egp, total_paid_egp, service_fee_retained_egp).
 
@@ -451,6 +541,14 @@ def _evaluate_cancellation_refund(
     # whole amount as refundable accommodation rather than guessing.
     service_fee = payment.guest_service_fee_egp or 0 if payment is not None else 0
     vat_egp = payment.vat_egp or 0 if payment is not None else 0
+    if terms.get("terms_source") in (
+        "terms_snapshot_missing",
+        "terms_snapshot_incomplete",
+    ):
+        # Missing/incomplete snapshot evidence must not be treated as a known
+        # flexible policy. Host/admin paths already returned above; guest
+        # cancellations stay at zero automatic refund pending manual review.
+        return 0, total_paid, min(service_fee, total_paid)
     # The guest-facing price is fully all-inclusive, so the tier
     # percentage applies to the whole taxable amount the guest paid
     # (accommodation + cleaning + StayOS economics) — for legacy rows
@@ -458,7 +556,10 @@ def _evaluate_cancellation_refund(
     # this is the same value.
     taxable = total_paid - vat_egp - service_fee
     accommodation_refund = _compute_guest_accommodation_refund(
-        booking=booking, listing=listing, accommodation_amount_egp=taxable
+        booking=booking,
+        cancellation_policy=terms.get("cancellation_policy"),
+        check_in_time=terms.get("check_in_time"),
+        accommodation_amount_egp=taxable,
     )
     # VAT is a separate tax on the taxable booking amount: the refunded
     # taxable portion carries its VAT share back to the guest. A full
@@ -560,22 +661,25 @@ async def preview_booking_cancellation(
     current_status = BookingStatus(booking.status)
     listing = await _listing_for_booking(session, booking)
     payment = await payments_repository.get_payment_by_booking(session, booking.id)
+    terms = await _cancellation_terms(session, booking, listing)
     refund_amount, total_paid, service_fee_retained = _evaluate_cancellation_refund(
         cancelled_by=cancelled_by,
         payment=payment,
         booking=booking,
-        listing=listing,
+        terms=terms,
     )
 
     return BookingCancellationPreview(
         booking_id=booking.id,
         cancellable=current_status in _CANCELLABLE_STATUSES,
         cancelled_by=cancelled_by,
-        cancellation_policy=_policy_name(listing),
+        cancellation_policy=terms.get("policy_name"),
         total_paid_egp=total_paid,
         refund_amount_egp=refund_amount,
         service_fee_retained_egp=service_fee_retained,
         refund_policy_applied=_refund_policy_label(refund_amount, total_paid),
+        terms_source=terms.get("terms_source"),
+        manual_review_required=bool(terms.get("manual_review_required")),
     )
 
 
@@ -611,11 +715,12 @@ async def _apply_cancellation(
 
     listing = await _listing_for_booking(session, booking)
     payment = await payments_repository.get_payment_by_booking(session, booking.id)
+    terms = await _cancellation_terms(session, booking, listing)
     refund_amount, total_paid, service_fee_retained = _evaluate_cancellation_refund(
         cancelled_by=cancelled_by,
         payment=payment,
         booking=booking,
-        listing=listing,
+        terms=terms,
     )
     refund_status = await _settle_payment_on_cancel(session, payment, refund_amount)
 
@@ -651,7 +756,9 @@ async def _apply_cancellation(
             ),
             "cancelled_by": cancelled_by,
             "cancellation_reason": reason,
-            "cancellation_policy": _policy_name(listing),
+            "cancellation_policy": terms.get("policy_name"),
+            "terms_source": terms.get("terms_source"),
+            "manual_review_required": bool(terms.get("manual_review_required")),
             "total_paid_egp": total_paid,
             "refund_amount_egp": refund_amount,
             "service_fee_retained_egp": service_fee_retained,
@@ -1004,6 +1111,13 @@ async def create_booking(
     await auth_dependencies.require_kyc_verified(user)
     _assert_booking_dates(request.check_in, request.check_out)
 
+    # Idempotent replay: a repeated (guest_id, client_request_id) with the
+    # same payload returns the original booking before any quote/availability
+    # work runs. A different payload under the same key is a typed conflict.
+    existing = await _existing_idempotent_booking(session, user, request)
+    if existing is not None:
+        return _to_response(existing)
+
     unit = await listings_repository.get_unit_with_listing(session, request.unit_id)
     if unit is None or unit.listing is None:
         raise NotFoundError("Unit not found")
@@ -1018,6 +1132,41 @@ async def create_booking(
     await listings_repository.lock_unit_for_booking(session, request.unit_id)
     await _assert_no_conflicts(session, request.unit_id, request.check_in, request.check_out)
 
+    bound_quote = None
+    quote_pricing_payload: dict[str, Any] | None = None
+    if request.quote_id is not None:
+        collector.record_booking_submission("quote_bound")
+        bound_quote, quote_pricing_payload, _terms_payload = (
+            await booking_quotes.prepare_quote_for_booking(
+                session, user, request, unit, unit.listing
+            )
+        )
+    else:
+        collector.record_booking_submission("legacy_unbound")
+        legacy_allowed = (
+            settings.LEGACY_BOOKING_COMPAT_ENABLED
+            and not settings.REQUIRE_BINDABLE_QUOTE
+            and not await booking_quotes.legacy_quote_cutoff_reached(session)
+        )
+        if not legacy_allowed:
+            raise QuoteRequiredError(
+                "A bindable quote is required for booking submission"
+            )
+        # Legacy compatibility path: snapshot the server-computed terms at
+        # submission time so host acceptance/payment cannot silently reprice.
+        from app.payments import services as payment_services
+
+        nights = (request.check_out - request.check_in).days
+        internal_quote = await payment_services.compute_booking_quote(
+            session,
+            request.unit_id,
+            request.check_in.isoformat(),
+            request.check_out.isoformat(),
+            unit.listing,
+            nights,
+        )
+        quote_pricing_payload = internal_quote.model_dump(mode="json")
+
     # Airbnb Instant Book: when the host has opted the listing into Instant
     # Book, the booking is auto-accepted (no manual host-approval step) and a
     # payment request is created immediately. Payment still follows the
@@ -1027,19 +1176,69 @@ async def create_booking(
         BookingStatus.ACCEPTED if is_instant_book else BookingStatus.REQUESTED
     )
     accepted_at = datetime.now(UTC) if is_instant_book else None
+    request_fingerprint = _booking_request_fingerprint(request)
+    terms_source = "quote_bound" if bound_quote is not None else "legacy_unbound"
 
-    booking = await bookings_repository.create_booking(
+    try:
+        booking = await bookings_repository.create_booking(
+            session,
+            unit_id=request.unit_id,
+            guest_id=user.id,
+            check_in=request.check_in,
+            check_out=request.check_out,
+            adults=request.adults,
+            children=request.children,
+            infants=request.infants,
+            status=booking_status,
+            accepted_at=accepted_at,
+            quote_id=bound_quote.id if bound_quote is not None else None,
+            client_request_id=request.client_request_id,
+            request_fingerprint=request_fingerprint,
+            terms_source=terms_source,
+        )
+    except IntegrityError:
+        if not request.client_request_id:
+            raise
+        # Concurrent duplicate submission won the (guest_id,
+        # client_request_id) race. Roll back this attempt and return the
+        # committed booking when the payload matches; otherwise conflict.
+        await session.rollback()
+        existing = await bookings_repository.get_booking_by_client_request_id(
+            session, user.id, request.client_request_id
+        )
+        if existing is None:
+            raise
+        if existing.request_fingerprint == request_fingerprint:
+            return _to_response(existing)
+        raise IdempotencyConflictError(
+            "client_request_id was already used with a different booking payload"
+        ) from None
+
+    snapshot = await booking_terms.capture_booking_terms(
         session,
-        unit_id=request.unit_id,
-        guest_id=user.id,
-        check_in=request.check_in,
-        check_out=request.check_out,
-        adults=request.adults,
-        children=request.children,
-        infants=request.infants,
-        status=booking_status,
-        accepted_at=accepted_at,
+        booking_id=booking.id,
+        unit=unit,
+        listing=unit.listing,
+        scope=request,
+        source=terms_source,
+        actor_id=user.id,
+        capture_event="booking_created",
+        quote_id=bound_quote.id if bound_quote is not None else None,
+        pricing_payload=quote_pricing_payload,
+        client_request_id=request.client_request_id,
     )
+    booking.current_terms_snapshot_id = snapshot.id
+    booking.quote_id = bound_quote.id if bound_quote is not None else None
+    booking.client_request_id = request.client_request_id
+    booking.request_fingerprint = request_fingerprint
+    booking.terms_source = terms_source
+    session.add(booking)
+    await session.flush()
+    await session.refresh(booking)
+
+    if bound_quote is not None:
+        await booking_quotes.consume_quote_for_booking(session, bound_quote, booking.id)
+
     booking.unit = unit
 
     await write_event(

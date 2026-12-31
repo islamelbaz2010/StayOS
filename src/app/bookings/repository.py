@@ -3,6 +3,7 @@
 # third-party) and CI Ruff (0.16.1: ``app`` is first-party). No single
 # ordering satisfies both, so I001 is suppressed for this file only.
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import uuid4
 
 from app.auth.models import User
@@ -27,6 +28,13 @@ async def create_booking(
     infants: int,
     status: str = BookingStatus.REQUESTED,
     accepted_at: datetime | None = None,
+    quote_id: str | None = None,
+    client_request_id: str | None = None,
+    request_fingerprint: str | None = None,
+    custom_total_egp: Decimal | None = None,
+    offer_id: str | None = None,
+    terms_source: str | None = None,
+    current_terms_snapshot_id: str | None = None,
 ) -> Booking:
     booking = Booking(
         id=str(uuid4()),
@@ -39,6 +47,13 @@ async def create_booking(
         children=children,
         infants=infants,
         accepted_at=accepted_at,
+        quote_id=quote_id,
+        client_request_id=client_request_id,
+        request_fingerprint=request_fingerprint,
+        custom_total_egp=custom_total_egp,
+        offer_id=offer_id,
+        terms_source=terms_source,
+        current_terms_snapshot_id=current_terms_snapshot_id,
     )
     session.add(booking)
     await session.flush()
@@ -56,6 +71,25 @@ async def get_booking(session: AsyncSession, booking_id: str) -> Booking | None:
             selectinload(Booking.unit).selectinload(Unit.photos)
         )
         .where(Booking.id == booking_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_booking_by_client_request_id(
+    session: AsyncSession, guest_id: str, client_request_id: str
+) -> Booking | None:
+    result = await session.execute(
+        select(Booking)
+        .options(
+            selectinload(Booking.unit)
+            .selectinload(Unit.listing)
+            .selectinload(UnitListing.cover_photo),
+            selectinload(Booking.unit).selectinload(Unit.photos),
+        )
+        .where(
+            Booking.guest_id == guest_id,
+            Booking.client_request_id == client_request_id,
+        )
     )
     return result.scalar_one_or_none()
 

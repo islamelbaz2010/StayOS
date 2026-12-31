@@ -28,6 +28,7 @@ async def create_payment(
     cleaning_fee_egp: int | None = None,
     vat_egp: int | None = None,
     payment_deadline_at: datetime | None = None,
+    terms_snapshot_id: str | None = None,
 ) -> Payment:
     payment = Payment(
         id=str(uuid4()),
@@ -45,6 +46,7 @@ async def create_payment(
         reference_number=reference_number,
         instructions=instructions,
         payment_deadline_at=payment_deadline_at,
+        terms_snapshot_id=terms_snapshot_id,
     )
     session.add(payment)
     await session.flush()

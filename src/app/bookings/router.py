@@ -5,6 +5,7 @@
 from app.auth import dependencies as auth_dependencies
 from app.auth.models import User
 from app.database import get_session
+from app.payments.schemas import BindableQuoteCreate, BindableQuoteResponse
 from app.shared.exceptions import StayOSError, to_http_exception
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,6 +109,35 @@ async def post_decline_offer(
 
     try:
         return await decline_booking_offer(session, user, offer_id)
+    except StayOSError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.post("/quotes", response_model=BindableQuoteResponse, status_code=201)
+async def post_bindable_quote(
+    request: BindableQuoteCreate,
+    user: User = Depends(auth_dependencies.get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> BindableQuoteResponse:
+    """Issue a server-authoritative bindable quote for checkout submission."""
+    from .quotes import create_bindable_quote
+
+    try:
+        return await create_bindable_quote(session, user, request)
+    except StayOSError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.get("/quotes/{quote_id}", response_model=BindableQuoteResponse)
+async def get_bindable_quote_endpoint(
+    quote_id: str,
+    user: User = Depends(auth_dependencies.get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> BindableQuoteResponse:
+    from .quotes import get_bindable_quote
+
+    try:
+        return await get_bindable_quote(session, user, quote_id)
     except StayOSError as exc:
         raise to_http_exception(exc) from exc
 

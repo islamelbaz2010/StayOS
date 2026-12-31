@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import repository as bookings_repository
+from . import terms as booking_terms
 from .constants import BookingStatus
 from .models import BookingOffer
 from .schemas import BookingOfferCreate, BookingOfferResponse, BookingResponse
@@ -94,6 +95,12 @@ async def create_booking_offer(
         raise ValidationError(
             f"Stay must be between {listing.min_nights} and {listing.max_nights} nights"
         )
+    offer_adults = request.adults if request.adults is not None else 1
+    offer_children = request.children or 0
+    if offer_adults + offer_children > unit.max_guests:
+        raise ValidationError(
+            f"This unit accommodates a maximum of {unit.max_guests} guests"
+        )
 
     await listings_repository.lock_unit_for_booking(session, unit_id)
     from .services import _assert_no_conflicts
@@ -122,6 +129,9 @@ async def create_booking_offer(
         total_price_egp=request.total_price_egp,
         status="pending",
         expires_at=datetime.now(UTC) + timedelta(hours=OFFER_TTL_HOURS),
+        adults=request.adults,
+        children=request.children,
+        infants=request.infants,
     )
     session.add(offer)
     await session.flush()
@@ -162,7 +172,9 @@ async def _pending_offer_or_raise(
     session: AsyncSession, offer_id: str
 ) -> BookingOffer:
     result = await session.execute(
-        select(BookingOffer).where(BookingOffer.id == offer_id)
+        select(BookingOffer)
+        .where(BookingOffer.id == offer_id)
+        .with_for_update()
     )
     offer = result.scalar_one_or_none()
     if offer is None:
@@ -177,6 +189,15 @@ async def _pending_offer_or_raise(
         await session.flush()
         raise ConflictError("Offer has expired")
     return offer
+
+
+def _offer_party(offer: BookingOffer) -> tuple[int, int, int]:
+    """Party terms carried by the offer; legacy rows without party data keep
+    the historical 1/0/0 shape, while any stored values are preserved."""
+    adults = offer.adults if isinstance(offer.adults, int) else 1
+    children = offer.children if isinstance(offer.children, int) else 0
+    infants = offer.infants if isinstance(offer.infants, int) else 0
+    return adults, children, infants
 
 
 async def list_conversation_offers(
@@ -199,17 +220,44 @@ async def accept_booking_offer(
 ) -> BookingResponse:
     """Guest accepts → creates an ACCEPTED booking priced at the offer and
     issues the payment request immediately (host pre-committed). Any role
-    can accept — the offer's guest_id is the authoritative check."""
-    offer = await _pending_offer_or_raise(session, offer_id)
+    can accept — the offer's guest_id is the authoritative check.
+
+    Acceptance is idempotent by offer identity: replaying an already
+    accepted offer returns the original booking instead of conflicting.
+    """
+    result = await session.execute(
+        select(BookingOffer)
+        .where(BookingOffer.id == offer_id)
+        .with_for_update()
+    )
+    offer = result.scalar_one_or_none()
+    if offer is None:
+        raise NotFoundError("Offer not found")
     if offer.guest_id != user.id:
         raise AuthorizationError("This offer is not addressed to you")
+    if offer.status == "accepted" and offer.booking_id:
+        existing = await bookings_repository.get_booking_or_raise(
+            session, offer.booking_id
+        )
+        from .services import _to_response
+
+        return _to_response(existing)
+    if offer.status != "pending":
+        raise ConflictError(f"Offer is {offer.status}")
+    if datetime.now(UTC) > offer.expires_at.replace(
+        tzinfo=offer.expires_at.tzinfo or UTC
+    ):
+        offer.status = "expired"
+        session.add(offer)
+        await session.flush()
+        raise ConflictError("Offer has expired")
 
     from app.auth import dependencies as auth_dependencies
 
     await auth_dependencies.require_kyc_verified(user)
 
     unit = await listings_repository.get_unit_with_listing(session, offer.unit_id)
-    if unit is None or unit.status != UnitStatus.LISTED:
+    if unit is None or unit.listing is None or unit.status != UnitStatus.LISTED:
         raise ValidationError("Listing is no longer available")
 
     await listings_repository.lock_unit_for_booking(session, offer.unit_id)
@@ -220,21 +268,66 @@ async def accept_booking_offer(
     )
 
     now = datetime.now(UTC)
+    adults, children, infants = _offer_party(offer)
+    offer_nights = (offer.check_out - offer.check_in).days
+    if offer_nights < unit.listing.min_nights or offer_nights > unit.listing.max_nights:
+        raise ValidationError("Offer dates no longer satisfy the listing stay limits")
+    if adults + children > unit.max_guests:
+        raise ValidationError(
+            f"This unit accommodates a maximum of {unit.max_guests} guests"
+        )
     booking = await bookings_repository.create_booking(
         session,
         unit_id=offer.unit_id,
         guest_id=user.id,
         check_in=offer.check_in,
         check_out=offer.check_out,
-        adults=1,
-        children=0,
-        infants=0,
+        adults=adults,
+        children=children,
+        infants=infants,
         status=BookingStatus.ACCEPTED,
         accepted_at=now,
+        custom_total_egp=offer.total_price_egp,
+        offer_id=offer.id,
+        client_request_id=f"offer:{offer.id}",
+        request_fingerprint=booking_terms.fingerprint_payload(
+            {
+                "offer_id": offer.id,
+                "unit_id": offer.unit_id,
+                "check_in": offer.check_in.isoformat(),
+                "check_out": offer.check_out.isoformat(),
+                "adults": adults,
+                "children": children,
+                "infants": infants,
+                "total_price_egp": str(offer.total_price_egp),
+            }
+        ),
+        terms_source="custom_offer",
     )
     booking.unit = unit
+    booking.check_in = offer.check_in
+    booking.check_out = offer.check_out
+    booking.adults = adults
+    booking.children = children
+    booking.infants = infants
+
+    snapshot = await booking_terms.capture_booking_terms(
+        session,
+        booking_id=booking.id,
+        unit=unit,
+        listing=unit.listing,
+        scope=booking,
+        source="custom_offer",
+        actor_id=user.id,
+        capture_event="offer_accepted",
+        offer_id=offer.id,
+        offer_total_egp=offer.total_price_egp,
+        client_request_id=f"offer:{offer.id}",
+    )
+    booking.current_terms_snapshot_id = snapshot.id
     booking.custom_total_egp = offer.total_price_egp
     booking.offer_id = offer.id
+    booking.terms_source = "custom_offer"
     session.add(booking)
 
     offer.status = "accepted"
